@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Сроки подписания</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-icon" id="brand-icon"></span><strong>Сроки подписания</strong></div>
+    <div class="top-actions">
+      <button id="theme" class="icon-button" type="button" aria-label="Переключить тему"></button>
+      <button id="settings" class="button secondary" type="button">Настройки</button>
+    </div>
+  </header>
+  <main>
+    <section class="page-heading" aria-labelledby="heading">
+      <div><h1 id="heading">Реестр контрактов</h1><p id="today" class="muted"></p></div>
+      <button id="add" class="button primary" type="button">Добавить контракт</button>
+    </section>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <section id="counts" class="counts" aria-label="Сроки по статусам"></section>
+    <section class="workspace" aria-label="Реестр">
+      <div class="viewbar">
+        <nav id="views" aria-label="Виды реестра">
+          <button type="button" data-view="matrix">Таблица</button>
+          <button type="button" data-view="list">Список</button>
+          <button type="button" data-view="calendar">Календарь</button>
+          <button type="button" data-view="history">История</button>
+        </nav>
+      </div>
+      <div id="filters" class="filters">
+        <label class="search"><span class="sr-only">Поиск по номеру, предмету или заметкам</span><input id="query" type="search" placeholder="Номер, предмет или заметки"></label>
+        <label><span class="sr-only">Организация</span><select id="company-filter"></select></label>
+        <label><span class="sr-only">Площадка</span><select id="platform-filter"></select></label>
+        <label><span class="sr-only">Менеджер</span><select id="manager-filter"></select></label>
+      </div>
+      <div id="content"></div>
+    </section>
+    <footer><span id="connection" role="status">Подключение к реестру…</span><span id="version"></span></footer>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <header class="dialog-header"><h2 id="dialog-title"></h2><button id="close" class="icon-button" aria-label="Закрыть" type="button">✕</button></header>
+    <div id="dialog-body"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
