@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -17,14 +18,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync/atomic"
 	"time"
 )
 
 //go:embed ui/*
 var assets embed.FS
 
-var version = "1.2.0"
+var version = "1.3.0"
 
 func token(size int) string {
 	value := make([]byte, size)
@@ -75,37 +75,39 @@ func run() error {
 	}
 	defer listener.Close()
 	key := token(32)
-	var lastUse atomic.Int64
-	lastUse.Store(time.Now().Unix())
-	handler := webHandler(s, listener.Addr().String(), key, updateNotice, &lastUse)
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
-	url := "http://" + listener.Addr().String() + "/#" + key
-	if !*headless {
-		return runDesktop(server, listener, url, &lastUse)
+	settingsPath := ""
+	if configDir, err := os.UserConfigDir(); err == nil {
+		settingsPath = filepath.Join(configDir, "ContractTracker", "auto-close.json")
 	}
-	fmt.Println(url)
-	return serveUntilIdle(server, listener, &lastUse)
-}
-
-func serveUntilIdle(server *http.Server, listener net.Listener, lastUse *atomic.Int64) error {
-	done := make(chan struct{})
-	defer close(done)
+	timer := loadAutoClose(settingsPath, time.Now())
+	handler := webHandler(s, listener.Addr().String(), key, updateNotice, timer)
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	stop := make(chan struct{})
+	monitorDone := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case now := <-ticker.C:
-				if now.Sub(time.Unix(lastUse.Load(), 0)) > 30*time.Minute {
-					server.Close()
-					return
-				}
-			case <-done:
-				return
-			}
+		defer close(monitorDone)
+		if timer.wait(stop) {
+			shutdownHTTP(server)
 		}
 	}()
+	defer func() {
+		close(stop)
+		<-monitorDone
+	}()
+	url := "http://" + listener.Addr().String() + "/#" + key
+	if !*headless {
+		return runDesktop(server, listener, url, timer.touch)
+	}
+	fmt.Println(url)
 	return serveHTTP(server, listener)
+}
+
+func shutdownHTTP(server *http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		server.Close()
+	}
 }
 
 func serveHTTP(server *http.Server, listener net.Listener) error {
@@ -116,7 +118,7 @@ func serveHTTP(server *http.Server, listener net.Listener) error {
 	return err
 }
 
-func webHandler(s store, host, key, updateNotice string, lastUse *atomic.Int64) http.Handler {
+func webHandler(s store, host, key, updateNotice string, timer *autoClose) http.Handler {
 	files, _ := fs.Sub(assets, "ui")
 	static := http.FileServer(http.FS(files))
 
@@ -129,7 +131,9 @@ func webHandler(s store, host, key, updateNotice string, lastUse *atomic.Int64) 
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.Path != "/api/registry" {
+		switch r.URL.Path {
+		case "/api/registry", "/api/activity", "/api/auto-close":
+		default:
 			switch r.URL.Path {
 			case "/", "/app.js", "/style.css", "/contract-tracker.ico":
 				static.ServeHTTP(w, r)
@@ -143,19 +147,29 @@ func webHandler(s store, host, key, updateNotice string, lastUse *atomic.Int64) 
 			writeError(w, 403, "Откройте программу через исполняемый файл.")
 			return
 		}
-		lastUse.Store(time.Now().Unix())
+		switch r.URL.Path {
+		case "/api/activity":
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "Неизвестный метод запроса.")
+				return
+			}
+			timer.touch()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "/api/auto-close":
+			saveAutoClose(w, r, timer)
+			return
+		}
 		var edit func(*registry) error
 		switch r.Method {
 		case http.MethodGet:
 		case http.MethodPost:
-			r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 			var command change
-			decoder := json.NewDecoder(r.Body)
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&command); err != nil || decoder.Decode(new(any)) != io.EOF {
+			if !decodeBody(w, r, 2<<20, &command) {
 				writeError(w, 400, "Не удалось прочитать изменения.")
 				return
 			}
+			timer.touch()
 			edit = command.apply
 		default:
 			writeError(w, 405, "Неизвестный метод запроса.")
@@ -179,12 +193,41 @@ func webHandler(s store, host, key, updateNotice string, lastUse *atomic.Int64) 
 		default:
 			json.NewEncoder(w).Encode(struct {
 				registry
-				Version             string `json:"version"`
-				Notice              string `json:"notice"`
-				DefaultDeadlineTime string `json:"defaultDeadlineTime"`
-			}{data, version, updateNotice, defaultDeadlineTime})
+				Version             string           `json:"version"`
+				Notice              string           `json:"notice"`
+				DefaultDeadlineTime string           `json:"defaultDeadlineTime"`
+				AutoClose           autoCloseOptions `json:"autoClose"`
+			}{data, version, updateNotice, defaultDeadlineTime, timer.current()})
 		}
 	})
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, maxBytes int64, destination any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(destination) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
+func saveAutoClose(w http.ResponseWriter, r *http.Request, timer *autoClose) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "Неизвестный метод запроса.")
+		return
+	}
+	var options autoCloseOptions
+	if !decodeBody(w, r, 4096, &options) {
+		writeError(w, 400, "Не удалось прочитать настройки таймера.")
+		return
+	}
+	var invalid inputError
+	if err := timer.save(options); errors.As(err, &invalid) {
+		writeError(w, 400, err.Error())
+	} else if err != nil {
+		log.Printf("save auto-close settings: %v", err)
+		writeError(w, 503, "Не удалось сохранить таймер в личных настройках.")
+	} else {
+		json.NewEncoder(w).Encode(options)
+	}
 }
 
 func writeError(w http.ResponseWriter, code int, message string) {

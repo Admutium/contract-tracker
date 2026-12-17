@@ -137,7 +137,7 @@ function sorted(records, fromDate = "") {
     (a.deadlineTime || "24:00").localeCompare(b.deadlineTime || "24:00") || a.id.localeCompare(b.id));
 }
 
-async function request(change) {
+async function request(change, path = "/api/registry") {
   const headers = { Authorization: "Bearer " + key };
   const options = { headers };
   if (change) {
@@ -145,10 +145,21 @@ async function request(change) {
     options.body = JSON.stringify(change);
     headers["Content-Type"] = "application/json";
   }
-  const response = await fetch("/api/registry", options);
+  const response = await fetch(path, options);
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error);
   return payload;
+}
+
+let reportedActivity = -Infinity;
+function reportActivity(event) {
+  if (!key || (event && !event.isTrusted)) return;
+  const now = performance.now();
+  if (now - reportedActivity < 1000) return;
+  reportedActivity = now;
+  fetch("/api/activity", {
+    method: "POST", headers: { Authorization: "Bearer " + key }, keepalive: true
+  }).catch(() => {});
 }
 
 function showToast(message) {
@@ -175,14 +186,16 @@ async function refresh() {
   } catch (error) {
     if (app.saving || revision !== app.revision) return;
     app.ready = false;
-    app.failure = error.message || "Связь с реестром потеряна.";
+    app.failure = error instanceof TypeError
+      ? "Связь с программой потеряна. Чтобы открыть реестр снова, запустите ContractTracker.exe."
+      : error.message || "Связь с реестром потеряна.";
     render();
   } finally {
     app.reading = false;
   }
 }
 
-async function save(change, errorBox, successMessage, onSuccess = () => dialog.close()) {
+async function save(operation, errorBox, successMessage, onSuccess = () => dialog.close()) {
   if (app.saving) return;
   app.saving = true;
   app.revision++;
@@ -190,7 +203,7 @@ async function save(change, errorBox, successMessage, onSuccess = () => dialog.c
   const controls = [...dialog.querySelectorAll("button, input, select, textarea")].filter((node) => !node.disabled);
   for (const control of controls) control.disabled = true;
   try {
-    app.data = await request(change);
+    await operation();
     app.ready = true;
     app.failure = "";
     render();
@@ -203,6 +216,10 @@ async function save(change, errorBox, successMessage, onSuccess = () => dialog.c
     app.saving = false;
     for (const control of controls) control.disabled = false;
   }
+}
+
+function saveChange(change, errorBox, successMessage) {
+  return save(async () => { app.data = await request(change); }, errorBox, successMessage);
 }
 
 function filtered(records) {
@@ -596,7 +613,7 @@ function openEditor(record, initialDate, selection = {}) {
       number: number.value.trim(), subject: subject.value.trim(), manager: manager.value.trim(),
       notes: notes.value.trim(), subjects: check.checked, signedAt: null
     };
-    save({ action: record ? "edit" : "create", contract: next }, error, "Контракт сохранён.");
+    saveChange({ action: record ? "edit" : "create", contract: next }, error, "Контракт сохранён.");
   });
   panel.append(form);
 }
@@ -612,13 +629,13 @@ function confirmRecord(record, action) {
   const error = formError();
   const actions = el("div", undefined, "form-actions");
   actions.append(button("Отмена", () => dialog.close(), "button secondary"),
-    button(actionLabel, () => save({ action, contract: record }, error, success),
+    button(actionLabel, () => saveChange({ action, contract: record }, error, success),
       action === "delete" ? "button danger" : "button primary"));
   panel.append(el("strong", recordTitle(record)), el("p", detail, "muted"), error, actions);
 }
 
 function openSettings(hint) {
-  const originalConfig = JSON.stringify(app.data.settings);
+  let originalConfig = JSON.stringify(app.data.settings);
   const config = JSON.parse(originalConfig);
   const savedIDs = new Set([...config.companies, ...config.platforms].map((item) => item.id));
   const panel = openDialog("Настройки");
@@ -660,6 +677,21 @@ function openSettings(hint) {
   workdayFields.append(field("Начало рабочего дня", start), field("Конец рабочего дня", end));
   workday.append(el("h3", "Рабочий день"), workdayFields,
     el("p", "Эти часы сохраняются в этом браузере. Полоска использует часовой пояс реестра.", "meta"));
+  const autoCloseSection = el("section", undefined, "group auto-close");
+  const autoCloseEnabled = formField("checkbox");
+  const autoCloseMinutes = formField("number", app.data.autoClose.minutes);
+  autoCloseEnabled.checked = app.data.autoClose.enabled;
+  autoCloseMinutes.min = "1";
+  autoCloseMinutes.max = String(Number.MAX_SAFE_INTEGER);
+  autoCloseMinutes.step = "1";
+  autoCloseMinutes.required = true;
+  autoCloseMinutes.disabled = !autoCloseEnabled.checked;
+  autoCloseEnabled.addEventListener("change", () => { autoCloseMinutes.disabled = !autoCloseEnabled.checked; });
+  const autoCloseLabel = el("label", undefined, "check");
+  autoCloseLabel.append(autoCloseEnabled, el("span", "Автоматически закрывать программу"));
+  autoCloseSection.append(el("h3", "Автозакрытие"), autoCloseLabel,
+    field("Через сколько минут бездействия", autoCloseMinutes),
+    el("p", "Таймер работает и после закрытия вкладки.", "meta"));
   const companyGroup = el("section", undefined, "group");
   const platformGroup = el("section", undefined, "group");
   const zone = el("select");
@@ -723,7 +755,7 @@ function openSettings(hint) {
 
   renderGroup(companyGroup, config.companies, "Организации", "Добавить организацию", false);
   renderGroup(platformGroup, config.platforms, "ЭТП", "Добавить ЭТП", true);
-  form.append(display, workday, companyGroup, platformGroup, zoneGroup, error, actions);
+  form.append(display, workday, autoCloseSection, companyGroup, platformGroup, zoneGroup, error, actions);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     validateWorkday();
@@ -738,12 +770,22 @@ function openSettings(hint) {
       renderWorkdayProgress();
       dialog.close();
     };
-    if (JSON.stringify(config) === originalConfig) {
-      saveWorkday();
-      showToast("Настройки сохранены.");
-    } else {
-      save({ action: "settings", settings: config }, error, "Настройки сохранены.", saveWorkday);
-    }
+    const previousTimer = app.data.autoClose;
+    const enteredMinutes = autoCloseMinutes.valueAsNumber;
+    const timer = {
+      enabled: autoCloseEnabled.checked,
+      minutes: Number.isSafeInteger(enteredMinutes) && enteredMinutes >= 1 ? enteredMinutes : previousTimer.minutes
+    };
+    save(async () => {
+      if (JSON.stringify(config) !== originalConfig) {
+        app.data = await request({ action: "settings", settings: config });
+        config.version = app.data.settings.version;
+        originalConfig = JSON.stringify(config);
+      }
+      if (timer.enabled !== previousTimer.enabled || timer.minutes !== previousTimer.minutes) {
+        app.data.autoClose = await request(timer, "/api/auto-close");
+      }
+    }, error, "Настройки сохранены.", saveWorkday);
   });
   panel.append(form);
 }
@@ -775,5 +817,10 @@ for (const name of ["company", "platform", "manager"]) {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 if (!key) app.failure = "Откройте программу через исполняемый файл.";
 render();
+for (const type of ["pointerdown", "keydown", "wheel", "input"]) {
+  document.addEventListener(type, reportActivity, { capture: true, passive: true });
+}
+window.addEventListener("focus", reportActivity);
+reportActivity();
 refresh();
 setInterval(refresh, 4500);

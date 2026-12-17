@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -22,11 +21,12 @@ func lockFile(file *os.File) error {
 	return errors.New("registry lock timeout")
 }
 
-func runDesktop(server *http.Server, listener net.Listener, url string, lastUse *atomic.Int64) error {
+func runDesktop(server *http.Server, listener net.Listener, url string, onOpen func()) error {
 	if err := exec.Command("xdg-open", url).Start(); err != nil {
 		return err
 	}
-	return serveUntilIdle(server, listener, lastUse)
+	onOpen()
+	return serveHTTP(server, listener)
 }
 
 func showError(message string) { os.Stderr.WriteString(message + "\n") }

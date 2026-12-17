@@ -33,6 +33,12 @@ func TestWindowsTrayOpensAndExits(t *testing.T) {
 	if findWindowOfClass("Shell_TrayWnd") == 0 {
 		t.Skip("Explorer's notification area is unavailable in this Windows session")
 	}
+	t.Run("tray exit", func(t *testing.T) { testWindowsTrayExit(t, false) })
+	t.Run("local server shutdown", func(t *testing.T) { testWindowsTrayExit(t, true) })
+}
+
+func testWindowsTrayExit(t *testing.T, stopServer bool) {
+	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +87,9 @@ func TestWindowsTrayOpensAndExits(t *testing.T) {
 		t.Fatalf("send tray activation: %v", err)
 	}
 	awaitOpen()
-	if ok, _, err := postMessage.Call(window, wmClose, 0, 0); ok == 0 {
+	if stopServer {
+		shutdownHTTP(server)
+	} else if ok, _, err := postMessage.Call(window, wmClose, 0, 0); ok == 0 {
 		t.Fatalf("send tray exit: %v", err)
 	}
 	select {

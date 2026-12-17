@@ -177,3 +177,7 @@ dialog::backdrop { background: #10252d80; }
   nav button { padding: 11px 9px; }
   .filters { padding: 9px; }
 }
+
+.auto-close .field { margin-top: 8px; max-width: 250px; }
+.auto-close input[type="number"] { max-width: 110px; }
+.auto-close input:disabled { opacity: .58; }

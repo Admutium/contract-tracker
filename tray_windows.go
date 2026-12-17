@@ -1,15 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"runtime"
-	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -136,8 +133,9 @@ func showTrayMenu(window, menu uintptr, position point) uintptr {
 	return command
 }
 
-func runDesktop(server *http.Server, listener net.Listener, url string, _ *atomic.Int64) error {
+func runDesktop(server *http.Server, listener net.Listener, url string, onOpen func()) error {
 	return runTray(server, listener, func() {
+		onOpen()
 		if err := openBrowser(url); err != nil {
 			showError(err.Error())
 		}
@@ -246,22 +244,15 @@ func runTray(server *http.Server, listener net.Listener, openRegistry func()) er
 
 	served := make(chan error, 1)
 	go func() {
-		err := serveHTTP(server, listener)
-		served <- err
-		if err != nil {
-			postMessage.Call(window, trayServerStopped, 0, 0)
-		}
+		served <- serveHTTP(server, listener)
+		postMessage.Call(window, trayServerStopped, 0, 0)
 	}()
 	openRegistry()
 	loopErr := dispatchTrayMessages()
 	if icon.window != 0 {
 		destroyWindow.Call(window)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		server.Close()
-	}
+	shutdownHTTP(server)
 	return errors.Join(loopErr, <-served)
 }
 
