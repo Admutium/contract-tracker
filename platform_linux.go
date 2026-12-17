@@ -2,8 +2,11 @@ package main
 
 import (
 	"errors"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -19,5 +22,11 @@ func lockFile(file *os.File) error {
 	return errors.New("registry lock timeout")
 }
 
-func openBrowser(url string) error { return exec.Command("xdg-open", url).Start() }
-func showError(message string)     { os.Stderr.WriteString(message + "\n") }
+func runDesktop(server *http.Server, listener net.Listener, url string, lastUse *atomic.Int64) error {
+	if err := exec.Command("xdg-open", url).Start(); err != nil {
+		return err
+	}
+	return serveUntilIdle(server, listener, lastUse)
+}
+
+func showError(message string) { os.Stderr.WriteString(message + "\n") }

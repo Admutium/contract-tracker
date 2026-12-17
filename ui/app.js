@@ -8,6 +8,7 @@ const app = {
   view: preference("view") || "matrix", calendarMode: "month", calendarDate: null,
   platformsInColumns: preference("platformsInColumns") === "yes",
   theme: preference("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
+  workday: loadWorkday(),
   filters: { query: "", company: "", platform: "", manager: "" }
 };
 const basePlatforms = ["Росэлторг", "Фабрикант", "СбербанкАСТ", "РТС-Тэндер"];
@@ -30,6 +31,29 @@ function preference(name, value) {
   } catch {
     return "";
   }
+}
+
+function minutesOfDay(time) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return NaN;
+  const [hours, minutes] = time.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+function loadWorkday() {
+  const [start, end] = preference("workday").split(",");
+  return minutesOfDay(start) < minutesOfDay(end) ? { start, end } : { start: "09:00", end: "17:00" };
+}
+
+function renderWorkdayProgress() {
+  const timeZone = app.data?.settings.zone || "Europe/Moscow";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).formatToParts(new Date());
+  const { hour, minute, second } = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const now = minutesOfDay(hour + ":" + minute) + Number(second) / 60;
+  const start = minutesOfDay(app.workday.start);
+  const end = minutesOfDay(app.workday.end);
+  $("workday-progress").value = Math.max(0, Math.min(100, 100 * (now - start) / (end - start)));
 }
 
 function el(tag, label, className) {
@@ -216,11 +240,13 @@ function filterOptions() {
 let lastDate = "";
 function renderClock() {
   if (lastDate !== getCalendarDates().today) render();
+  else renderWorkdayProgress();
 }
 
 function render() {
   const dates = getCalendarDates();
   lastDate = dates.today;
+  renderWorkdayProgress();
   document.querySelector("main").dataset.view = app.view;
   $("today").textContent = formatDate(dates.today, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) +
     (app.data ? " · " + (zones.find(([zone]) => zone === app.data.settings.zone)?.[1] || app.data.settings.zone) : "");
@@ -592,7 +618,8 @@ function confirmRecord(record, action) {
 }
 
 function openSettings(hint) {
-  const config = structuredClone(app.data.settings);
+  const originalConfig = JSON.stringify(app.data.settings);
+  const config = JSON.parse(originalConfig);
   const savedIDs = new Set([...config.companies, ...config.platforms].map((item) => item.id));
   const panel = openDialog("Настройки");
   const form = el("form");
@@ -619,6 +646,20 @@ function openSettings(hint) {
     render();
   });
   display.append(el("h3", "Вид таблицы"), orientationLabel, layoutDescription);
+  const workday = el("section", undefined, "group");
+  const workdayFields = el("div", undefined, "workday-fields");
+  const start = formField("time", app.workday.start);
+  const end = formField("time", app.workday.end);
+  start.required = end.required = true;
+  const validateWorkday = () => {
+    const invalid = start.value && end.value && minutesOfDay(start.value) >= minutesOfDay(end.value);
+    end.setCustomValidity(invalid ? "Конец рабочего дня должен быть позже начала." : "");
+  };
+  start.addEventListener("input", validateWorkday);
+  end.addEventListener("input", validateWorkday);
+  workdayFields.append(field("Начало рабочего дня", start), field("Конец рабочего дня", end));
+  workday.append(el("h3", "Рабочий день"), workdayFields,
+    el("p", "Эти часы сохраняются в этом браузере. Полоска использует часовой пояс реестра.", "meta"));
   const companyGroup = el("section", undefined, "group");
   const platformGroup = el("section", undefined, "group");
   const zone = el("select");
@@ -682,20 +723,31 @@ function openSettings(hint) {
 
   renderGroup(companyGroup, config.companies, "Организации", "Добавить организацию", false);
   renderGroup(platformGroup, config.platforms, "ЭТП", "Добавить ЭТП", true);
-  form.append(display, companyGroup, platformGroup, zoneGroup, error, actions);
+  form.append(display, workday, companyGroup, platformGroup, zoneGroup, error, actions);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    validateWorkday();
+    if (!form.reportValidity()) return;
     config.zone = zone.value;
     for (const entries of [config.companies, config.platforms]) {
       for (const item of entries) item.name = item.name.trim();
     }
-    save({ action: "settings", settings: config }, error, "Настройки сохранены.");
+    const saveWorkday = () => {
+      app.workday = { start: start.value, end: end.value };
+      preference("workday", start.value + "," + end.value);
+      renderWorkdayProgress();
+      dialog.close();
+    };
+    if (JSON.stringify(config) === originalConfig) {
+      saveWorkday();
+      showToast("Настройки сохранены.");
+    } else {
+      save({ action: "settings", settings: config }, error, "Настройки сохранены.", saveWorkday);
+    }
   });
   panel.append(form);
 }
 
-$("brand-icon").textContent = "✓";
-$("brand-icon").setAttribute("aria-hidden", "true");
 $("add").prepend(el("span", "+"));
 $("add").firstChild.setAttribute("aria-hidden", "true");
 if (!["matrix", "list", "calendar", "history"].includes(app.view)) app.view = "matrix";

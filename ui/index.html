@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Сроки подписания</title>
+  <link rel="icon" href="/contract-tracker.ico" sizes="any">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-icon" id="brand-icon"></span><strong>Сроки подписания</strong></div>
+    <div class="brand"><img class="brand-icon" src="/contract-tracker.ico" alt="" width="38" height="38"><strong>Сроки подписания</strong></div>
     <div class="top-actions">
       <button id="theme" class="icon-button" type="button" aria-label="Переключить тему"></button>
       <button id="settings" class="button secondary" type="button">Настройки</button>
@@ -18,6 +19,7 @@
   <main>
     <section class="page-heading" aria-labelledby="heading">
       <div><h1 id="heading">Реестр контрактов</h1><p id="today" class="muted"></p></div>
+      <progress id="workday-progress" aria-label="Ход рабочего дня" max="100" value="0"></progress>
       <button id="add" class="button primary" type="button">Добавить контракт</button>
     </section>
     <div id="notice" class="notice" role="status" hidden></div>

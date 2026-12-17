@@ -24,7 +24,7 @@ import (
 //go:embed ui/*
 var assets embed.FS
 
-var version = "1.1.0"
+var version = "1.2.0"
 
 func token(size int) string {
 	value := make([]byte, size)
@@ -79,23 +79,37 @@ func run() error {
 	lastUse.Store(time.Now().Unix())
 	handler := webHandler(s, listener.Addr().String(), key, updateNotice, &lastUse)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	url := "http://" + listener.Addr().String() + "/#" + key
+	if !*headless {
+		return runDesktop(server, listener, url, &lastUse)
+	}
+	fmt.Println(url)
+	return serveUntilIdle(server, listener, &lastUse)
+}
+
+func serveUntilIdle(server *http.Server, listener net.Listener, lastUse *atomic.Int64) error {
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
-		for now := range ticker.C {
-			if now.Sub(time.Unix(lastUse.Load(), 0)) > 30*time.Minute {
-				server.Close()
+		for {
+			select {
+			case now := <-ticker.C:
+				if now.Sub(time.Unix(lastUse.Load(), 0)) > 30*time.Minute {
+					server.Close()
+					return
+				}
+			case <-done:
 				return
 			}
 		}
 	}()
-	url := "http://" + listener.Addr().String() + "/#" + key
-	if *headless {
-		fmt.Println(url)
-	} else if err := openBrowser(url); err != nil {
-		return err
-	}
-	err = server.Serve(listener)
+	return serveHTTP(server, listener)
+}
+
+func serveHTTP(server *http.Server, listener net.Listener) error {
+	err := server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -117,7 +131,7 @@ func webHandler(s store, host, key, updateNotice string, lastUse *atomic.Int64) 
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path != "/api/registry" {
 			switch r.URL.Path {
-			case "/", "/app.js", "/style.css":
+			case "/", "/app.js", "/style.css", "/contract-tracker.ico":
 				static.ServeHTTP(w, r)
 			default:
 				http.NotFound(w, r)
