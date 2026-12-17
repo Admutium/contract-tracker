@@ -24,7 +24,7 @@ import (
 //go:embed ui/*
 var assets embed.FS
 
-var version = "1.3.0"
+var version = "1.4.0"
 
 func token(size int) string {
 	value := make([]byte, size)
@@ -193,11 +193,12 @@ func webHandler(s store, host, key, updateNotice string, timer *autoClose) http.
 		default:
 			json.NewEncoder(w).Encode(struct {
 				registry
-				Version             string           `json:"version"`
-				Notice              string           `json:"notice"`
-				DefaultDeadlineTime string           `json:"defaultDeadlineTime"`
-				AutoClose           autoCloseOptions `json:"autoClose"`
-			}{data, version, updateNotice, defaultDeadlineTime, timer.current()})
+				Version             string                  `json:"version"`
+				Notice              string                  `json:"notice"`
+				DefaultDeadlineTime string                  `json:"defaultDeadlineTime"`
+				AutoClose           autoCloseOptions        `json:"autoClose"`
+				Recommendation      *deadlineRecommendation `json:"recommendation"`
+			}{data, version, updateNotice, defaultDeadlineTime, timer.current(), recommendDeadline(time.Now(), data.Settings.Zone)})
 		}
 	})
 }

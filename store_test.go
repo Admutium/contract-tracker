@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -81,5 +84,48 @@ func TestContractSavesDeadlineAt2359(t *testing.T) {
 	}
 	if updated := data.Contracts[0]; updated.DeadlineTime != "23:59" || updated.Date != saved.Date {
 		t.Fatalf("unexpected updated deadline: %s %s", updated.Date, updated.DeadlineTime)
+	}
+}
+
+func TestLegacyRegistryUpgradePreservesLPU(t *testing.T) {
+	s := store{dir: t.TempDir()}
+	legacy := registry{Settings: sampleSettings(), Contracts: []contract{{
+		ID: "old", Version: 1, Company: "company", Platform: "platform", Date: "2026-12-17",
+		Subject: "Поставка", DeadlineTime: "23:59",
+	}}}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.dir, "registry.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.access(nil)
+	if err != nil || len(before.Contracts) != 1 || before.Contracts[0].MedicalFacility != "" {
+		t.Fatalf("cannot read old records: %+v (%v)", before, err)
+	}
+
+	edited := before.Contracts[0]
+	edited.MedicalFacility = "Городская больница"
+	if _, err := s.access(change{Action: "edit", Contract: edited}.apply); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.access(nil)
+	if err != nil || len(after.Contracts) != 1 {
+		t.Fatalf("cannot read updated record: %+v (%v)", after, err)
+	}
+	saved := after.Contracts[0]
+	if saved.MedicalFacility != edited.MedicalFacility || saved.Subject != legacy.Contracts[0].Subject {
+		t.Fatalf("wrong migrated contract: %+v", saved)
+	}
+
+	// v1.3 used this shape and aborted saves if decoding failed.
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &registry{}); err == nil {
+		t.Fatal("an older reader could rewrite the upgraded file and discard the LPU field")
 	}
 }

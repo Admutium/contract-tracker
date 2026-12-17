@@ -229,7 +229,7 @@ function filtered(records) {
     (!filters.company || r.company === filters.company) &&
     (!filters.platform || r.platform === filters.platform) &&
     (!filters.manager || r.manager === filters.manager) &&
-    (!query || [r.number, r.subject, r.notes].join(" ").toLocaleLowerCase("ru").includes(query)));
+    (!query || [r.number, r.subject, r.lpu, r.notes].join(" ").toLocaleLowerCase("ru").includes(query)));
 }
 
 function selectOptions(node, initial, options, value) {
@@ -286,6 +286,7 @@ function render() {
     return;
   }
   filterOptions();
+  renderDeadlineSuggestion();
   const active = sorted(app.data.contracts.filter((record) => !record.signedAt), dates.today);
   const counts = { today: 0, tomorrow: 0, upcoming: 0, past: 0 };
   for (const record of active) counts[deadlineGroup(record, dates)]++;
@@ -425,7 +426,9 @@ function renderList(records, dates, history) {
       badge.append(el("span", label, "pill " + type));
       deadline.append(badge);
     }
-    row.insertCell().append(button(recordTitle(record), () => openEditor(record), "cell record-link"));
+    const title = row.insertCell();
+    title.append(button(recordTitle(record), () => openEditor(record), "cell record-link"));
+    if (record.lpu) title.append(el("span", "ЛПУ · " + record.lpu, "meta"));
     row.insertCell().append(el("strong", nameFor(companies, record.company)),
       el("span", nameFor(platforms, record.platform), "meta"));
     row.insertCell().textContent = history ? formatSigned(record.signedAt) : record.manager || "—";
@@ -553,6 +556,17 @@ function formError() {
   return error;
 }
 
+function renderDeadlineSuggestion() {
+  const hint = $("deadline-suggestion");
+  if (!dialog.open || !hint) return;
+  const recommendation = app.data.recommendation;
+  hint.textContent = recommendation
+    ? "Рекомендуемый срок — " + formatDate(recommendation.date, { day: "numeric", month: "long", year: "numeric" }) +
+      " · " + recommendation.workingDays + (recommendation.workingDays === 4 ? " рабочих дня" : " рабочих дней")
+    : "Для расчёта на этот период нет производственного календаря. Укажите дату вручную.";
+  $("apply-deadline").hidden = !recommendation;
+}
+
 function openEditor(record, initialDate, selection = {}) {
   if (!record && !hasActiveDictionaries()) {
     openSettings("Добавьте организацию и ЭТП, чтобы сохранить первый контракт.");
@@ -580,6 +594,7 @@ function openEditor(record, initialDate, selection = {}) {
     record?.platform || selection.platform || app.filters.platform);
   const number = formField("text", record?.number, 200);
   const subject = formField("text", record?.subject, 1000);
+  const lpu = formField("text", record?.lpu, 500);
   const manager = formField("text", record?.manager || app.filters.manager, 200);
   const notes = el("textarea");
   notes.maxLength = 7500;
@@ -588,9 +603,21 @@ function openEditor(record, initialDate, selection = {}) {
   check.checked = Boolean(record?.subjects);
   const checkLabel = el("label", undefined, "check wide");
   checkLabel.append(check, el("span", "Субъекты"));
-  grid.append(field("Срок подписания *", date), field("Время при сохранении", time),
-    field("Организация *", company), field("ЭТП *", platform), field("Номер", number),
-    field("Менеджер", manager), field("Предмет", subject, "wide"), field("Заметки", notes, "wide"), checkLabel);
+  grid.append(field("Срок подписания *", date), field("Время при сохранении", time));
+  if (!record?.signedAt) {
+    const suggestion = el("div", undefined, "wide deadline-suggestion");
+    const hint = el("p", undefined, "muted");
+    hint.id = "deadline-suggestion";
+    const apply = button("Применить дату", () => {
+      if (app.data.recommendation) date.value = app.data.recommendation.date;
+    }, "button secondary");
+    apply.id = "apply-deadline";
+    suggestion.append(hint, apply);
+    grid.append(suggestion);
+  }
+  grid.append(field("Организация *", company), field("ЭТП *", platform), field("Номер", number),
+    field("Менеджер", manager), field("ЛПУ", lpu, "wide"), field("Предмет", subject, "wide"),
+    field("Заметки", notes, "wide"), checkLabel);
 
   const error = formError();
   const actions = el("div", undefined, "form-actions");
@@ -611,11 +638,12 @@ function openEditor(record, initialDate, selection = {}) {
       id: record?.id || "", version: record?.version || 0,
       date: date.value, company: company.value, platform: platform.value,
       number: number.value.trim(), subject: subject.value.trim(), manager: manager.value.trim(),
-      notes: notes.value.trim(), subjects: check.checked, signedAt: null
+      lpu: lpu.value.trim(), notes: notes.value.trim(), subjects: check.checked, signedAt: null
     };
     saveChange({ action: record ? "edit" : "create", contract: next }, error, "Контракт сохранён.");
   });
   panel.append(form);
+  renderDeadlineSuggestion();
 }
 
 function confirmRecord(record, action) {

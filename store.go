@@ -26,23 +26,63 @@ type settings struct {
 }
 
 type contract struct {
-	ID           string     `json:"id"`
-	Version      int        `json:"version"`
-	Company      string     `json:"company"`
-	Platform     string     `json:"platform"`
-	Date         string     `json:"date"`
-	DeadlineTime string     `json:"deadlineTime"`
-	Number       string     `json:"number"`
-	Subject      string     `json:"subject"`
-	Manager      string     `json:"manager"`
-	Notes        string     `json:"notes"`
-	Subjects     bool       `json:"subjects"`
-	SignedAt     *time.Time `json:"signedAt"`
+	ID              string     `json:"id"`
+	Version         int        `json:"version"`
+	Company         string     `json:"company"`
+	Platform        string     `json:"platform"`
+	Date            string     `json:"date"`
+	DeadlineTime    string     `json:"deadlineTime"`
+	Number          string     `json:"number"`
+	Subject         string     `json:"subject"`
+	MedicalFacility string     `json:"lpu,omitempty"`
+	Manager         string     `json:"manager"`
+	Notes           string     `json:"notes"`
+	Subjects        bool       `json:"subjects"`
+	SignedAt        *time.Time `json:"signedAt"`
 }
 
 type registry struct {
 	Settings  settings   `json:"settings"`
 	Contracts []contract `json:"contracts"`
+}
+
+// Store the new records in an object so older applications expecting an array
+// fail to read the file before they can rewrite it and discard the LPU field.
+const registrySchemaVersion = 2
+
+type registryFile struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	Settings      settings          `json:"settings"`
+	Contracts     registryContracts `json:"contracts"`
+}
+
+type registryContracts struct {
+	Entries []contract `json:"entries"`
+}
+
+func decodeRegistry(raw []byte, data *registry) error {
+	var header struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return err
+	}
+	switch header.SchemaVersion {
+	case 0:
+		return json.Unmarshal(raw, data)
+	case registrySchemaVersion:
+		var file registryFile
+		if err := json.Unmarshal(raw, &file); err != nil {
+			return err
+		}
+		if file.Contracts.Entries == nil {
+			return errors.New("registry is missing its entries array")
+		}
+		*data = registry{Settings: file.Settings, Contracts: file.Contracts.Entries}
+		return nil
+	default:
+		return fmt.Errorf("unsupported registry schema %d", header.SchemaVersion)
+	}
 }
 
 type change struct {
@@ -75,17 +115,24 @@ func (s store) access(edit func(*registry) error) (registry, error) {
 	raw, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(raw, &data); err != nil {
+		if err := decodeRegistry(raw, &data); err != nil {
 			return registry{}, fmt.Errorf("read registry: %w", err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return registry{}, err
 	}
+	if data.Contracts == nil {
+		data.Contracts = []contract{}
+	}
 	if edit != nil {
 		if err := edit(&data); err != nil {
 			return registry{}, err
 		}
-		raw, err := json.MarshalIndent(data, "", "  ")
+		snapshot := registryFile{
+			SchemaVersion: registrySchemaVersion, Settings: data.Settings,
+			Contracts: registryContracts{Entries: data.Contracts},
+		}
+		raw, err := json.MarshalIndent(snapshot, "", "  ")
 		if err != nil {
 			return registry{}, err
 		}
@@ -188,7 +235,7 @@ func validateContract(c contract, s settings, current contract) error {
 	if !hasOption(s.Companies, c.Company, current.Company) || !hasOption(s.Platforms, c.Platform, current.Platform) {
 		return inputError("Выберите доступную организацию и ЭТП.")
 	}
-	if len(c.Number) > 1024 || len(c.Subject) > 4096 || len(c.Manager) > 1024 || len(c.Notes) > 32000 {
+	if len(c.Number) > 1024 || len(c.Subject) > 4096 || len(c.MedicalFacility) > 2048 || len(c.Manager) > 1024 || len(c.Notes) > 32000 {
 		return inputError("Сократите текст в карточке.")
 	}
 	return nil
