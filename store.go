@@ -56,6 +56,7 @@ type inputError string
 func (e inputError) Error() string { return string(e) }
 
 const conflict = inputError("Запись уже изменилась. Откройте актуальную версию и повторите действие.")
+const defaultDeadlineTime = "23:59"
 
 type store struct{ dir string }
 
@@ -129,6 +130,7 @@ func (c change) apply(data *registry) error {
 	}
 
 	next := c.Contract
+	next.DeadlineTime = defaultDeadlineTime
 	if c.Action == "create" {
 		if err := validateContract(next, data.Settings, contract{}); err != nil {
 			return err
@@ -182,11 +184,6 @@ func validateContract(c contract, s settings, current contract) error {
 	date, err := time.Parse("2006-01-02", c.Date)
 	if err != nil || date.Year() < 1900 || date.Year() > 9999 {
 		return inputError("Укажите дату подписания.")
-	}
-	if c.DeadlineTime != "" {
-		if parsed, err := time.Parse("15:04", c.DeadlineTime); err != nil || parsed.Format("15:04") != c.DeadlineTime {
-			return inputError("Укажите время в формате ЧЧ:ММ.")
-		}
 	}
 	if !hasOption(s.Companies, c.Company, current.Company) || !hasOption(s.Platforms, c.Platform, current.Platform) {
 		return inputError("Выберите доступную организацию и ЭТП.")

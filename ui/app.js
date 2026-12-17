@@ -6,6 +6,7 @@ const key = location.hash.slice(1);
 const app = {
   data: null, reading: false, saving: false, revision: 0, ready: false, failure: "",
   view: preference("view") || "matrix", calendarMode: "month", calendarDate: null,
+  platformsInColumns: preference("platformsInColumns") === "yes",
   theme: preference("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
   filters: { query: "", company: "", platform: "", manager: "" }
 };
@@ -52,13 +53,14 @@ function applyTheme() {
   $("theme").setAttribute("aria-label", $("theme").title);
 }
 
-function getLocalClock() {
+function getCalendarDates() {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: app.data?.settings.zone || "Europe/Moscow", year: "numeric", month: "2-digit",
-    day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+    day: "2-digit"
   }).formatToParts(new Date());
-  const clock = Object.fromEntries(parts.map(({type, value}) => [type, value]));
-  return { date: [clock.year, clock.month, clock.day].join("-"), time: [clock.hour, clock.minute, clock.second].join(":") };
+  const { year, month, day } = Object.fromEntries(parts.map(({type, value}) => [type, value]));
+  const today = [year, month, day].join("-");
+  return { today, tomorrow: dateKey(shiftDays(utcDate(today), 1)) };
 }
 
 function utcDate(value) {
@@ -85,19 +87,17 @@ function formatSigned(value) {
   }).format(new Date(value));
 }
 
-function deadlineLabel(record) {
-  return formatDate(record.date, { day: "numeric", month: "short", year: "numeric" }) +
-    (record.deadlineTime ? " · " + record.deadlineTime : "");
+function deadlineLabel(record, options = { day: "numeric", month: "short", year: "numeric" }) {
+  return formatDate(record.date, options) + " · " + (record.deadlineTime || app.data.defaultDeadlineTime);
 }
 
-function status(record, clock) {
-  if (record.signedAt) return ["Подписано", ""];
-  if (record.date < clock.date || (record.date === clock.date &&
-      record.deadlineTime && clock.time >= record.deadlineTime + ":00")) return ["Просрочено", "late"];
-  if (record.date === clock.date) return ["Сегодня", "today"];
-  if (record.date === dateKey(shiftDays(utcDate(clock.date), 1))) return ["Завтра", ""];
-  return ["Предстоит", ""];
+function deadlineGroup(record, dates) {
+  if (record.date === dates.today) return "today";
+  if (record.date === dates.tomorrow) return "tomorrow";
+  return record.date > dates.tomorrow ? "upcoming" : "past";
 }
+
+const deadlineLabels = { today: "Сегодня", tomorrow: "Завтра", upcoming: "Предстоит" };
 
 function nameFor(options, id) {
   return options.find((option) => option.id === id)?.name || "—";
@@ -107,8 +107,9 @@ function recordTitle(record) {
   return [record.number && "№ " + record.number, record.subject].filter(Boolean).join(" · ") || "Контракт";
 }
 
-function sorted(records) {
-  return [...records].sort((a, b) => a.date.localeCompare(b.date) ||
+function sorted(records, fromDate = "") {
+  return [...records].sort((a, b) => Number(a.date < fromDate) - Number(b.date < fromDate) ||
+    a.date.localeCompare(b.date) ||
     (a.deadlineTime || "24:00").localeCompare(b.deadlineTime || "24:00") || a.id.localeCompare(b.id));
 }
 
@@ -212,16 +213,16 @@ function filterOptions() {
   }
 }
 
-let lastMinute = "";
+let lastDate = "";
 function renderClock() {
-  const clock = getLocalClock();
-  if (lastMinute !== clock.date + clock.time.slice(0, 5)) render();
+  if (lastDate !== getCalendarDates().today) render();
 }
 
 function render() {
-  const clock = getLocalClock();
-  lastMinute = clock.date + clock.time.slice(0, 5);
-  $("today").textContent = formatDate(clock.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) +
+  const dates = getCalendarDates();
+  lastDate = dates.today;
+  document.querySelector("main").dataset.view = app.view;
+  $("today").textContent = formatDate(dates.today, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) +
     (app.data ? " · " + (zones.find(([zone]) => zone === app.data.settings.zone)?.[1] || app.data.settings.zone) : "");
   $("notice").textContent = app.failure || app.data?.notice || "";
   $("notice").hidden = !$("notice").textContent;
@@ -242,36 +243,31 @@ function render() {
     return;
   }
   filterOptions();
-  const active = sorted(app.data.contracts.filter((record) => !record.signedAt));
-  const counts = { late: 0, today: 0, upcoming: 0 };
-  for (const record of active) {
-    const type = status(record, clock)[1] || "upcoming";
-    counts[type]++;
-  }
-  $("counts").replaceChildren(...[
-    ["late", "Просрочено"], ["today", "Сегодня"], ["upcoming", "Предстоит"]
-  ].map(([type, label]) => {
-    const card = el("div", undefined, "count");
-    card.append(el("strong", counts[type], type), el("span", label));
+  const active = sorted(app.data.contracts.filter((record) => !record.signedAt), dates.today);
+  const counts = { today: 0, tomorrow: 0, upcoming: 0, past: 0 };
+  for (const record of active) counts[deadlineGroup(record, dates)]++;
+  $("counts").replaceChildren(...Object.entries(deadlineLabels).map(([type, label]) => {
+    const card = el("div", undefined, "count " + type);
+    card.append(el("strong", counts[type]), el("span", type === "tomorrow" ? "Ближайшие · завтра" : label));
     return card;
   }));
   const shown = filtered(active);
   switch (app.view) {
     case "list":
-      content.replaceChildren(shown.length ? renderList(shown, clock, false) : activeEmpty(active));
+      content.replaceChildren(shown.length ? renderList(shown, dates, false) : activeEmpty(active));
       break;
     case "history": {
       const history = filtered(app.data.contracts.filter((r) => r.signedAt))
         .sort((a, b) => b.signedAt.localeCompare(a.signedAt));
-      content.replaceChildren(history.length ? renderList(history, clock, true) :
+      content.replaceChildren(history.length ? renderList(history, dates, true) :
         empty("История пуста", "Здесь появятся контракты, помеченные кнопкой «Подписано»."));
       break;
     }
     case "calendar":
-      content.replaceChildren(renderCalendar(shown, clock));
+      content.replaceChildren(renderCalendar(shown, dates));
       break;
     default:
-      content.replaceChildren(renderMatrix(shown, clock, active));
+      content.replaceChildren(renderMatrix(shown, dates, active));
   }
 }
 
@@ -309,40 +305,60 @@ function tableWithHeaders(className, labels) {
   return { wrapper, body: table.createTBody() };
 }
 
-function renderMatrix(records, clock, active) {
+function renderMatrix(records, dates, active) {
   const { companies, platforms } = app.data.settings;
   const usedCompany = new Set(records.map((r) => r.company));
   const usedPlatform = new Set(records.map((r) => r.platform));
-  const columns = companies.filter((o) => (!o.hidden || usedCompany.has(o.id)) &&
+  const companyOptions = companies.filter((o) => (!o.hidden || usedCompany.has(o.id)) &&
     (!app.filters.company || app.filters.company === o.id));
-  const rows = platforms.filter((o) => (!o.hidden || usedPlatform.has(o.id)) &&
+  const platformOptions = platforms.filter((o) => (!o.hidden || usedPlatform.has(o.id)) &&
     (!app.filters.platform || app.filters.platform === o.id));
-  if (!columns.length || !rows.length) return activeEmpty(active);
+  if (!companyOptions.length || !platformOptions.length) return activeEmpty(active);
+  const columns = app.platformsInColumns ? platformOptions : companyOptions;
+  const rows = app.platformsInColumns ? companyOptions : platformOptions;
   const grouped = new Map();
   for (const record of records) {
     const key = record.platform + ":" + record.company;
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(record);
   }
-  const { wrapper, body } = tableWithHeaders("matrix", ["ЭТП", ...columns.map((o) => o.name)]);
-  for (const platform of rows) {
+  const rowHeading = app.platformsInColumns ? "Организации" : "ЭТП";
+  const { wrapper, body } = tableWithHeaders("matrix", [rowHeading, ...columns.map((o) => o.name)]);
+  for (const row of rows) {
     const tr = body.insertRow();
-    const th = el("th", platform.name);
+    const th = el("th", row.name);
     th.scope = "row";
     tr.append(th);
-    for (const company of columns) {
+    for (const column of columns) {
+      const company = app.platformsInColumns ? row : column;
+      const platform = app.platformsInColumns ? column : row;
       const td = tr.insertCell();
       const items = grouped.get(platform.id + ":" + company.id) || [];
-      if (!items.length) { td.append(el("span", "—", "muted")); continue; }
+      if (!items.length) {
+        if (company.hidden || platform.hidden) {
+          td.append(el("span", "—", "muted"));
+        } else {
+          const label = "Добавить контракт · " + company.name + " · " + platform.name;
+          const add = button("+", () => openEditor(null, "", { company: company.id, platform: platform.id }),
+            "matrix-add");
+          add.setAttribute("aria-label", label);
+          add.title = label;
+          add.disabled = !app.ready;
+          td.classList.add("matrix-empty");
+          td.append(add);
+        }
+        continue;
+      }
       const record = items[0];
       const cell = button("", () => {
         if (items.length === 1) openEditor(record);
         else openPicker(company.name + " · " + platform.name, () => filtered(sorted(app.data.contracts.filter((r) =>
-          !r.signedAt && r.company === company.id && r.platform === platform.id))));
+          !r.signedAt && r.company === company.id && r.platform === platform.id), dates.today)));
       }, "cell primary-cell");
-      const [label, type] = status(record, clock);
-      cell.append(el("strong", formatDate(record.date) + (record.deadlineTime ? " · " + record.deadlineTime : "")),
-        el("span", label, "meta " + type));
+      const type = deadlineGroup(record, dates);
+      cell.classList.add(type);
+      cell.append(el("strong", deadlineLabel(record, { day: "numeric", month: "short" })));
+      if (deadlineLabels[type]) cell.append(el("span", deadlineLabels[type], "meta"));
       if (items.length > 1) cell.append(el("span", "Ещё " + (items.length - 1), "meta"));
       td.append(cell);
     }
@@ -350,18 +366,22 @@ function renderMatrix(records, clock, active) {
   return wrapper;
 }
 
-function renderList(records, clock, history) {
+function renderList(records, dates, history) {
   const { companies, platforms } = app.data.settings;
   const { wrapper, body } = tableWithHeaders("list", [
     "Срок подписания", "Контракт", "Организация и ЭТП", history ? "Дата отметки" : "Менеджер", "Действия"
   ]);
   for (const record of records) {
     const row = body.insertRow();
-    const [label, type] = status(record, clock);
+    const type = history ? "" : deadlineGroup(record, dates);
+    const label = history ? "Подписано" : deadlineLabels[type];
     const deadline = row.insertCell();
-    const badge = el("div");
-    badge.append(el("span", label, "pill " + type));
-    deadline.append(el("span", deadlineLabel(record)), badge);
+    deadline.append(el("span", deadlineLabel(record), type));
+    if (label) {
+      const badge = el("div");
+      badge.append(el("span", label, "pill " + type));
+      deadline.append(badge);
+    }
     row.insertCell().append(button(recordTitle(record), () => openEditor(record), "cell record-link"));
     row.insertCell().append(el("strong", nameFor(companies, record.company)),
       el("span", nameFor(platforms, record.platform), "meta"));
@@ -372,8 +392,8 @@ function renderList(records, clock, history) {
   return wrapper;
 }
 
-function renderCalendar(records, clock) {
-  if (!app.calendarDate) app.calendarDate = clock.date;
+function renderCalendar(records, dates) {
+  if (!app.calendarDate) app.calendarDate = dates.today;
   const focus = utcDate(app.calendarDate);
   const monthMode = app.calendarMode === "month";
   const month = new Date(Date.UTC(focus.getUTCFullYear(), focus.getUTCMonth(), 1));
@@ -401,8 +421,8 @@ function renderCalendar(records, clock) {
     step.setAttribute("aria-label", label);
     bar.append(step);
   }
-  bar.append(button("Сегодня", () => { app.calendarDate = clock.date; render(); }, "button secondary"));
-  const grid = el("div", undefined, "calendar");
+  bar.append(button("Сегодня", () => { app.calendarDate = dates.today; render(); }, "button secondary"));
+  const grid = el("div", undefined, monthMode ? "calendar calendar-month" : "calendar");
   for (const day of ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]) grid.append(el("div", day, "weekday"));
   const byDay = new Map();
   for (const record of records) {
@@ -419,11 +439,15 @@ function renderCalendar(records, clock) {
     const dayButton = button(date.getUTCDate(), openDay, "day-number");
     dayButton.setAttribute("aria-label", formatDate(value, { day: "numeric", month: "long", year: "numeric" }) +
       " · контрактов " + items.length);
-    if (value === clock.date) dayButton.setAttribute("aria-current", "date");
+    if (value === dates.today) {
+      dayButton.setAttribute("aria-current", "date");
+      dayButton.classList.add("today");
+    }
+    if (value === dates.tomorrow) dayButton.classList.add("tomorrow");
     panel.append(dayButton);
     for (const record of items.slice(0, monthMode ? 2 : 5)) {
       const text = nameFor(app.data.settings.companies, record.company) + " · " + recordTitle(record);
-      const event = button(text, () => openEditor(record), "day-event " + status(record, clock)[1]);
+      const event = button(text, () => openEditor(record), "day-event " + deadlineGroup(record, dates));
       event.title = text;
       panel.append(event);
     }
@@ -486,7 +510,7 @@ function formError() {
   return error;
 }
 
-function openEditor(record, initialDate) {
+function openEditor(record, initialDate, selection = {}) {
   if (!record && !hasActiveDictionaries()) {
     openSettings("Добавьте организацию и ЭТП, чтобы сохранить первый контракт.");
     return;
@@ -498,7 +522,8 @@ function openEditor(record, initialDate) {
   date.required = true;
   date.min = "1900-01-01";
   date.max = "9999-12-31";
-  const time = formField("time", record?.deadlineTime);
+  const time = formField("text", app.data.defaultDeadlineTime);
+  time.readOnly = true;
   const company = el("select");
   const platform = el("select");
   company.required = platform.required = true;
@@ -507,9 +532,9 @@ function openEditor(record, initialDate) {
       .map((o) => [o.id, o.name + (o.hidden ? " (скрыта)" : "")]);
   }
   selectOptions(company, "Выберите организацию", choices(app.data.settings.companies, record?.company),
-    record?.company || app.filters.company);
+    record?.company || selection.company || app.filters.company);
   selectOptions(platform, "Выберите ЭТП", choices(app.data.settings.platforms, record?.platform),
-    record?.platform || app.filters.platform);
+    record?.platform || selection.platform || app.filters.platform);
   const number = formField("text", record?.number, 200);
   const subject = formField("text", record?.subject, 1000);
   const manager = formField("text", record?.manager || app.filters.manager, 200);
@@ -520,7 +545,7 @@ function openEditor(record, initialDate) {
   check.checked = Boolean(record?.subjects);
   const checkLabel = el("label", undefined, "check wide");
   checkLabel.append(check, el("span", "Субъекты"));
-  grid.append(field("Срок подписания *", date), field("Время", time),
+  grid.append(field("Срок подписания *", date), field("Время при сохранении", time),
     field("Организация *", company), field("ЭТП *", platform), field("Номер", number),
     field("Менеджер", manager), field("Предмет", subject, "wide"), field("Заметки", notes, "wide"), checkLabel);
 
@@ -541,7 +566,7 @@ function openEditor(record, initialDate) {
     event.preventDefault();
     const next = {
       id: record?.id || "", version: record?.version || 0,
-      date: date.value, deadlineTime: time.value, company: company.value, platform: platform.value,
+      date: date.value, company: company.value, platform: platform.value,
       number: number.value.trim(), subject: subject.value.trim(), manager: manager.value.trim(),
       notes: notes.value.trim(), subjects: check.checked, signedAt: null
     };
@@ -572,6 +597,28 @@ function openSettings(hint) {
   const panel = openDialog("Настройки");
   const form = el("form");
   if (hint) form.append(el("p", hint, "muted"));
+  const display = el("section", undefined, "group");
+  const orientation = formField("checkbox");
+  orientation.setAttribute("role", "switch");
+  orientation.checked = app.platformsInColumns;
+  const orientationLabel = el("label", undefined, "switch-label");
+  orientationLabel.append(orientation, el("span", "Площадки ЭТП слева направо"));
+  const layoutDescription = el("p", undefined, "meta");
+  layoutDescription.id = "matrix-layout-description";
+  orientation.setAttribute("aria-describedby", layoutDescription.id);
+  function showLayout() {
+    layoutDescription.textContent = app.platformsInColumns
+      ? "ЭТП в столбцах, организации в строках."
+      : "ЭТП в строках, организации в столбцах.";
+  }
+  showLayout();
+  orientation.addEventListener("change", () => {
+    app.platformsInColumns = orientation.checked;
+    preference("platformsInColumns", orientation.checked ? "yes" : "no");
+    showLayout();
+    render();
+  });
+  display.append(el("h3", "Вид таблицы"), orientationLabel, layoutDescription);
   const companyGroup = el("section", undefined, "group");
   const platformGroup = el("section", undefined, "group");
   const zone = el("select");
@@ -635,7 +682,7 @@ function openSettings(hint) {
 
   renderGroup(companyGroup, config.companies, "Организации", "Добавить организацию", false);
   renderGroup(platformGroup, config.platforms, "ЭТП", "Добавить ЭТП", true);
-  form.append(companyGroup, platformGroup, zoneGroup, error, actions);
+  form.append(display, companyGroup, platformGroup, zoneGroup, error, actions);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     config.zone = zone.value;

@@ -62,3 +62,24 @@ func TestHiddenOptionStaysUsableOnExistingContract(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestContractSavesDeadlineAt2359(t *testing.T) {
+	data := registry{Settings: sampleSettings()}
+	entry := contract{Company: "company", Platform: "platform", Date: "2026-03-18", DeadlineTime: "14:00"}
+	if err := (change{Action: "create", Contract: entry}).apply(&data); err != nil {
+		t.Fatal(err)
+	}
+	saved := data.Contracts[0]
+	if saved.DeadlineTime != "23:59" || saved.Date != entry.Date {
+		t.Fatalf("unexpected saved deadline: %s %s", saved.Date, saved.DeadlineTime)
+	}
+
+	saved.DeadlineTime = "01:00"
+	saved.Date = "2026-03-19"
+	if err := (change{Action: "edit", Contract: saved}).apply(&data); err != nil {
+		t.Fatal(err)
+	}
+	if updated := data.Contracts[0]; updated.DeadlineTime != "23:59" || updated.Date != saved.Date {
+		t.Fatalf("unexpected updated deadline: %s %s", updated.Date, updated.DeadlineTime)
+	}
+}
