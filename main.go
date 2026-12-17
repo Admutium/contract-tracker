@@ -24,7 +24,7 @@ import (
 //go:embed ui/*
 var assets embed.FS
 
-var version = "1.4.0"
+var version = "1.5.0"
 
 func token(size int) string {
 	value := make([]byte, size)
@@ -132,7 +132,7 @@ func webHandler(s store, host, key, updateNotice string, timer *autoClose) http.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		switch r.URL.Path {
-		case "/api/registry", "/api/activity", "/api/auto-close":
+		case "/api/registry", "/api/activity", "/api/auto-close", "/api/etp-checks":
 		default:
 			switch r.URL.Path {
 			case "/", "/app.js", "/style.css", "/contract-tracker.ico":
@@ -160,6 +160,15 @@ func webHandler(s store, host, key, updateNotice string, timer *autoClose) http.
 			saveAutoClose(w, r, timer)
 			return
 		}
+		// Mkdir creates only data, so a missing network root cannot become a separate registry.
+		if err := os.Mkdir(s.dir, 0770); err != nil && !errors.Is(err, os.ErrExist) {
+			writeError(w, 503, "Общая папка недоступна. Проверьте подключение и права доступа.")
+			return
+		}
+		if r.URL.Path == "/api/etp-checks" {
+			saveETPCheck(w, r, s, timer)
+			return
+		}
 		var edit func(*registry) error
 		switch r.Method {
 		case http.MethodGet:
@@ -173,11 +182,6 @@ func webHandler(s store, host, key, updateNotice string, timer *autoClose) http.
 			edit = command.apply
 		default:
 			writeError(w, 405, "Неизвестный метод запроса.")
-			return
-		}
-		// Mkdir creates only data, so a missing network root cannot become a separate registry.
-		if err := os.Mkdir(s.dir, 0770); err != nil && !errors.Is(err, os.ErrExist) {
-			writeError(w, 503, "Общая папка недоступна. Проверьте подключение и права доступа.")
 			return
 		}
 		data, err := s.access(edit)
@@ -208,6 +212,32 @@ func decodeBody(w http.ResponseWriter, r *http.Request, maxBytes int64, destinat
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(destination) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
+func saveETPCheck(w http.ResponseWriter, r *http.Request, s store, timer *autoClose) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "Неизвестный метод запроса.")
+		return
+	}
+	var command checkChange
+	if !decodeBody(w, r, 4096, &command) {
+		writeError(w, 400, "Не удалось прочитать отметку о проверке.")
+		return
+	}
+	timer.touch()
+	checks, err := s.setCheck(command, time.Now)
+	var invalid inputError
+	switch {
+	case err == checkDayChanged:
+		writeError(w, 409, err.Error())
+	case errors.As(err, &invalid):
+		writeError(w, 400, err.Error())
+	case err != nil:
+		log.Printf("save ETP check: %v", err)
+		writeError(w, 503, "Не удалось сохранить отметку. Проверьте доступ к общей папке.")
+	default:
+		json.NewEncoder(w).Encode(checks)
+	}
 }
 
 func saveAutoClose(w http.ResponseWriter, r *http.Request, timer *autoClose) {

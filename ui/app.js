@@ -5,7 +5,7 @@ const dialog = $("dialog");
 const key = location.hash.slice(1);
 const app = {
   data: null, reading: false, saving: false, revision: 0, ready: false, failure: "",
-  view: preference("view") || "matrix", calendarMode: "month", calendarDate: null,
+  view: preference("view") || "checks", calendarMode: "month", calendarDate: null,
   platformsInColumns: preference("platformsInColumns") === "yes",
   theme: preference("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
   workday: loadWorkday(),
@@ -273,8 +273,8 @@ function render() {
   $("version").textContent = app.data ? "Версия " + app.data.version : "";
   $("add").disabled = !app.ready;
   $("settings").disabled = !app.ready;
-  $("filters").hidden = !app.data;
-  $("counts").hidden = !app.data;
+  $("filters").hidden = !app.data || app.view === "checks";
+  $("counts").hidden = !app.data || app.view === "checks";
   for (const tab of $("views").querySelectorAll("button")) {
     if (tab.dataset.view === app.view) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -285,8 +285,12 @@ function render() {
       button("Повторить подключение", refresh, "button secondary")));
     return;
   }
-  filterOptions();
   renderDeadlineSuggestion();
+  if (app.view === "checks") {
+    renderCheckPage();
+    return;
+  }
+  filterOptions();
   const active = sorted(app.data.contracts.filter((record) => !record.signedAt), dates.today);
   const counts = { today: 0, tomorrow: 0, upcoming: 0, past: 0 };
   for (const record of active) counts[deadlineGroup(record, dates)]++;
@@ -349,23 +353,17 @@ function tableWithHeaders(className, labels) {
   return { wrapper, body: table.createTBody() };
 }
 
-function renderMatrix(records, dates, active) {
-  const { companies, platforms } = app.data.settings;
-  const usedCompany = new Set(records.map((r) => r.company));
-  const usedPlatform = new Set(records.map((r) => r.platform));
-  const companyOptions = companies.filter((o) => (!o.hidden || usedCompany.has(o.id)) &&
-    (!app.filters.company || app.filters.company === o.id));
-  const platformOptions = platforms.filter((o) => (!o.hidden || usedPlatform.has(o.id)) &&
-    (!app.filters.platform || app.filters.platform === o.id));
-  if (!companyOptions.length || !platformOptions.length) return activeEmpty(active);
-  const columns = app.platformsInColumns ? platformOptions : companyOptions;
-  const rows = app.platformsInColumns ? companyOptions : platformOptions;
-  const grouped = new Map();
-  for (const record of records) {
-    const key = record.platform + ":" + record.company;
-    if (!grouped.has(key)) grouped.set(key, []);
-    grouped.get(key).push(record);
-  }
+function pairKey(company, platform) {
+  return JSON.stringify([company, platform]);
+}
+
+function markedPairs() {
+  return new Set(app.data.checks?.pairs.map(({company, platform}) => pairKey(company, platform)));
+}
+
+function renderPairMatrix(companies, platforms, fillCell) {
+  const columns = app.platformsInColumns ? platforms : companies;
+  const rows = app.platformsInColumns ? companies : platforms;
   const rowHeading = app.platformsInColumns ? "Организации" : "ЭТП";
   const { wrapper, body } = tableWithHeaders("matrix", [rowHeading, ...columns.map((o) => o.name)]);
   for (const row of rows) {
@@ -376,23 +374,112 @@ function renderMatrix(records, dates, active) {
     for (const column of columns) {
       const company = app.platformsInColumns ? row : column;
       const platform = app.platformsInColumns ? column : row;
-      const td = tr.insertCell();
-      const items = grouped.get(platform.id + ":" + company.id) || [];
-      if (!items.length) {
-        if (company.hidden || platform.hidden) {
-          td.append(el("span", "—", "muted"));
-        } else {
-          const label = "Добавить контракт · " + company.name + " · " + platform.name;
-          const add = button("+", () => openEditor(null, "", { company: company.id, platform: platform.id }),
-            "matrix-add");
-          add.setAttribute("aria-label", label);
-          add.title = label;
-          add.disabled = !app.ready;
-          td.classList.add("matrix-empty");
-          td.append(add);
-        }
-        continue;
-      }
+      fillCell(tr.insertCell(), company, platform);
+    }
+  }
+  return wrapper;
+}
+
+async function savePairCheck(input, company, platform, previous) {
+  if (app.saving || !app.ready) {
+    input.checked = previous;
+    return;
+  }
+  const checked = input.checked;
+  const view = app.view;
+  const content = $("content");
+  const scroll = content.querySelector(".scroll");
+  const scrollLeft = scroll?.scrollLeft ?? 0;
+  app.saving = true;
+  app.revision++;
+  input.disabled = true;
+  let retry = false;
+  try {
+    app.data.checks = await request({
+      company: company.id, platform: platform.id, date: app.data.checks.date, checked
+    }, "/api/etp-checks");
+  } catch (error) {
+    retry = true;
+    showToast(error instanceof TypeError ? "Не удалось сохранить отметку. Повторите попытку." : error.message);
+  } finally {
+    app.saving = false;
+    render();
+    if (app.view === view) {
+      const updatedScroll = content.querySelector(".scroll");
+      if (updatedScroll) updatedScroll.scrollLeft = scrollLeft;
+      const updated = [...content.querySelectorAll("input[data-check-pair]")]
+        .find((checkbox) => checkbox.dataset.checkPair === input.dataset.checkPair);
+      updated?.focus({ preventScroll: true });
+    }
+    if (retry) refresh();
+  }
+}
+
+function checkControl(company, platform, marked, dedicated) {
+  const key = pairKey(company.id, platform.id);
+  const checked = marked.has(key);
+  const label = el("label", undefined, dedicated ? "etp-check dedicated-check" : "etp-check");
+  const toggle = formField("checkbox");
+  toggle.checked = checked;
+  toggle.disabled = !app.ready;
+  toggle.dataset.checkPair = key;
+  toggle.setAttribute("aria-label", "Проверено сегодня · " + company.name + " · " + platform.name);
+  toggle.addEventListener("change", () => savePairCheck(toggle, company, platform, checked));
+  const text = dedicated ? (checked ? "Проверено" : "Отметить") : "Проверено сегодня";
+  label.append(toggle, el("span", text));
+  return label;
+}
+
+function renderCheckPage() {
+  const content = $("content");
+  if (!hasActiveDictionaries()) {
+    content.replaceChildren(empty("Добавьте организацию и ЭТП",
+      "После заполнения справочников здесь можно отмечать ежедневную проверку кабинетов.",
+      button("Открыть настройки", openSettings, "button secondary")));
+    return;
+  }
+  if (!app.data.checks) {
+    content.replaceChildren(empty("Отметки о проверках недоступны", "Проверьте доступ к общей папке.",
+      button("Обновить", refresh, "button secondary")));
+    return;
+  }
+
+  const companies = app.data.settings.companies.filter((o) => !o.hidden);
+  const platforms = app.data.settings.platforms.filter((o) => !o.hidden);
+  const marked = markedPairs();
+  const total = companies.length * platforms.length;
+  let checked = 0;
+  const matrix = renderPairMatrix(companies, platforms, (td, company, platform) => {
+    if (marked.has(pairKey(company.id, platform.id))) checked++;
+    td.append(checkControl(company, platform, marked, true));
+  });
+  const overview = el("div", undefined, "checks-overview");
+  overview.setAttribute("role", "status");
+  overview.append(el("strong", "Сегодня проверено " + checked + " из " + total),
+    el("span", "Осталось " + (total - checked), "muted"));
+  content.replaceChildren(overview, matrix);
+}
+
+function renderMatrix(records, dates, active) {
+  const { companies, platforms } = app.data.settings;
+  const usedCompany = new Set(records.map((r) => r.company));
+  const usedPlatform = new Set(records.map((r) => r.platform));
+  const companyOptions = companies.filter((o) => (!o.hidden || usedCompany.has(o.id)) &&
+    (!app.filters.company || app.filters.company === o.id));
+  const platformOptions = platforms.filter((o) => (!o.hidden || usedPlatform.has(o.id)) &&
+    (!app.filters.platform || app.filters.platform === o.id));
+  if (!companyOptions.length || !platformOptions.length) return activeEmpty(active);
+  const grouped = new Map();
+  for (const record of records) {
+    const key = pairKey(record.company, record.platform);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(record);
+  }
+  const marked = markedPairs();
+  return renderPairMatrix(companyOptions, platformOptions, (td, company, platform) => {
+    const items = grouped.get(pairKey(company.id, platform.id)) || [];
+    const activePair = !company.hidden && !platform.hidden;
+    if (items.length) {
       const record = items[0];
       const cell = button("", () => {
         if (items.length === 1) openEditor(record);
@@ -405,9 +492,18 @@ function renderMatrix(records, dates, active) {
       if (deadlineLabels[type]) cell.append(el("span", deadlineLabels[type], "meta"));
       if (items.length > 1) cell.append(el("span", "Ещё " + (items.length - 1), "meta"));
       td.append(cell);
+    } else if (activePair) {
+      const label = "Добавить контракт · " + company.name + " · " + platform.name;
+      const add = button("+", () => openEditor(null, "", { company: company.id, platform: platform.id }), "matrix-add");
+      add.setAttribute("aria-label", label);
+      add.title = label;
+      add.disabled = !app.ready;
+      td.append(add);
+    } else {
+      td.append(el("span", "—", "muted"));
     }
-  }
-  return wrapper;
+    if (activePair && app.data.checks) td.append(checkControl(company, platform, marked, false));
+  });
 }
 
 function renderList(records, dates, history) {
@@ -820,7 +916,7 @@ function openSettings(hint) {
 
 $("add").prepend(el("span", "+"));
 $("add").firstChild.setAttribute("aria-hidden", "true");
-if (!["matrix", "list", "calendar", "history"].includes(app.view)) app.view = "matrix";
+if (!["checks", "matrix", "list", "calendar", "history"].includes(app.view)) app.view = "checks";
 applyTheme();
 $("theme").addEventListener("click", () => {
   app.theme = app.theme === "dark" ? "light" : "dark";

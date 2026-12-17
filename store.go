@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,8 +43,9 @@ type contract struct {
 }
 
 type registry struct {
-	Settings  settings   `json:"settings"`
-	Contracts []contract `json:"contracts"`
+	Settings  settings     `json:"settings"`
+	Contracts []contract   `json:"contracts"`
+	Checks    *dailyChecks `json:"checks,omitempty"`
 }
 
 // Store the new records in an object so older applications expecting an array
@@ -100,19 +102,22 @@ const defaultDeadlineTime = "23:59"
 
 type store struct{ dir string }
 
-func (s store) access(edit func(*registry) error) (registry, error) {
+func (s store) lock() (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(s.dir, "registry.lock"), os.O_CREATE|os.O_RDWR, 0660)
 	if err != nil {
-		return registry{}, err
+		return nil, err
 	}
-	defer file.Close()
 	if err := lockFile(file); err != nil {
-		return registry{}, err
+		file.Close()
+		return nil, err
 	}
 	// Closing the handle releases the OS lock, including after process exit.
-	path := filepath.Join(s.dir, "registry.json")
+	return file, nil
+}
+
+func (s store) readRegistry() (registry, error) {
 	data := registry{Settings: settings{Zone: "Europe/Moscow", Companies: []option{}, Platforms: []option{}}, Contracts: []contract{}}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Join(s.dir, "registry.json"))
 	switch {
 	case err == nil:
 		if err := decodeRegistry(raw, &data); err != nil {
@@ -123,6 +128,19 @@ func (s store) access(edit func(*registry) error) (registry, error) {
 	}
 	if data.Contracts == nil {
 		data.Contracts = []contract{}
+	}
+	return data, nil
+}
+
+func (s store) access(edit func(*registry) error) (registry, error) {
+	lock, err := s.lock()
+	if err != nil {
+		return registry{}, err
+	}
+	defer lock.Close()
+	data, err := s.readRegistry()
+	if err != nil {
+		return registry{}, err
 	}
 	if edit != nil {
 		if err := edit(&data); err != nil {
@@ -136,9 +154,15 @@ func (s store) access(edit func(*registry) error) (registry, error) {
 		if err != nil {
 			return registry{}, err
 		}
-		if err := atomicWrite(path, strings.NewReader(string(raw))); err != nil {
+		if err := atomicWrite(filepath.Join(s.dir, "registry.json"), strings.NewReader(string(raw))); err != nil {
 			return registry{}, err
 		}
+	}
+	checks, err := s.readDailyChecks(data.Settings.Zone, time.Now())
+	if err != nil {
+		log.Printf("read ETP checks: %v", err)
+	} else {
+		data.Checks = &checks
 	}
 	return data, nil
 }

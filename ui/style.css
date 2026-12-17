@@ -100,9 +100,16 @@ tbody th { font-weight: 600; }
 .matrix .primary-cell.today, .day-event.today, .day-number.today { color: var(--today); background: var(--today-bg); }
 .matrix .primary-cell.tomorrow, .day-event.tomorrow, .day-number.tomorrow { color: var(--tomorrow); background: var(--tomorrow-bg); }
 .matrix .primary-cell.today .meta, .matrix .primary-cell.tomorrow .meta { color: inherit; }
-.matrix .matrix-empty { position: relative; }
-.matrix-add { position: absolute; inset: 5px; width: calc(100% - 10px); border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 1.15rem; }
+.matrix-add { display: block; min-height: 36px; width: 100%; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 1.15rem; }
 .matrix-add:hover:not(:disabled), .matrix-add:focus-visible { background: var(--active); border-color: var(--line); color: var(--link); }
+.etp-check { display: flex; align-items: center; width: fit-content; gap: .45rem; margin-top: 6px; color: var(--muted); font-size: .82rem; cursor: pointer; }
+.etp-check input { flex: 0 0 auto; margin: 0; width: 16px; height: 16px; accent-color: var(--primary); cursor: inherit; }
+.etp-check:has(input:checked) { color: var(--link); font-weight: 650; }
+.etp-check:has(input:disabled) { cursor: default; opacity: .65; }
+.etp-check.dedicated-check { min-width: 116px; min-height: 38px; margin: 0 auto; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); font-size: .9rem; }
+.dedicated-check:has(input:checked) { background: var(--active); }
+.checks-overview { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; padding: 14px 16px; }
+.checks-overview strong { font-size: 1.12rem; }
 .cell:hover:not(:disabled) { text-decoration: underline; }
 .pill { display: inline-block; font-size: .82rem; padding: 2px 7px; background: var(--active); border-radius: 6px; white-space: nowrap; font-weight: 600; }
 .pill.tomorrow { background: var(--tomorrow-bg); }
