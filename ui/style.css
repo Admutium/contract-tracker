@@ -92,9 +92,13 @@ thead th { color: var(--muted); background: var(--inset); font-size: .88rem; fon
 tbody th { font-weight: 600; }
 .matrix th:first-child { position: sticky; left: 0; z-index: 1; background: var(--inset); box-shadow: 1px 0 var(--line); }
 .matrix th, .matrix td { min-width: 145px; }
-.matrix th { text-align: center; }
+.matrix th { text-align: center; overflow-wrap: anywhere; }
 .matrix td { height: 76px; }
 .matrix td:first-child, .matrix th:first-child { min-width: 158px; }
+.matrix .contract-matrix-cell { min-width: 174px; padding: 8px 12px; }
+.contract-check-slot { min-height: 28px; margin-bottom: 5px; }
+.contract-check-slot .etp-check { min-height: 28px; margin: 0; white-space: nowrap; }
+.contract-matrix-cell .primary-cell { width: 100%; }
 .cell { display: block; text-align: left; border: 0; padding: 0; background: transparent; }
 .cell.primary-cell { border: 1px solid var(--line); padding: 5px 8px; border-radius: 8px; background: var(--inset); }
 .matrix .primary-cell.today, .day-event.today, .day-number.today { color: var(--today); background: var(--today-bg); }
@@ -108,7 +112,11 @@ tbody th { font-weight: 600; }
 .etp-check:has(input:disabled) { cursor: default; opacity: .65; }
 .etp-check.dedicated-check { min-width: 116px; min-height: 38px; margin: 0 auto; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); font-size: .9rem; }
 .dedicated-check:has(input:checked) { background: var(--active); }
-.checks-overview { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; padding: 14px 16px; }
+.checks-overview { padding: 10px 16px; }
+.checks-summary, .matrix-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; }
+.matrix-toolbar { justify-content: space-between; background: var(--surface); }
+.matrix-toolbar .button { padding: .32rem .65rem; }
+.matrix-toolbar .button[aria-pressed="true"] { background: var(--active); color: var(--link); }
 .checks-overview strong { font-size: 1.12rem; }
 .cell:hover:not(:disabled) { text-decoration: underline; }
 .pill { display: inline-block; font-size: .82rem; padding: 2px 7px; background: var(--active); border-radius: 6px; white-space: nowrap; font-weight: 600; }

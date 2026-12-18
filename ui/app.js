@@ -5,7 +5,7 @@ const dialog = $("dialog");
 const key = location.hash.slice(1);
 const app = {
   data: null, reading: false, saving: false, revision: 0, ready: false, failure: "",
-  view: preference("view") || "checks", calendarMode: "month", calendarDate: null,
+  view: "matrix", calendarMode: "month", calendarDate: null,
   platformsInColumns: preference("platformsInColumns") === "yes",
   theme: preference("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
   workday: loadWorkday(),
@@ -260,7 +260,7 @@ function renderClock() {
   else renderWorkdayProgress();
 }
 
-function render() {
+function render(focusPair) {
   const dates = getCalendarDates();
   lastDate = dates.today;
   renderWorkdayProgress();
@@ -287,7 +287,7 @@ function render() {
   }
   renderDeadlineSuggestion();
   if (app.view === "checks") {
-    renderCheckPage();
+    replacePairView(renderCheckPage(), focusPair);
     return;
   }
   filterOptions();
@@ -315,7 +315,7 @@ function render() {
       content.replaceChildren(renderCalendar(shown, dates));
       break;
     default:
-      content.replaceChildren(renderMatrix(shown, dates, active));
+      replacePairView(renderMatrix(shown, dates, active), focusPair);
   }
 }
 
@@ -366,6 +366,7 @@ function renderPairMatrix(companies, platforms, fillCell) {
   const rows = app.platformsInColumns ? companies : platforms;
   const rowHeading = app.platformsInColumns ? "Организации" : "ЭТП";
   const { wrapper, body } = tableWithHeaders("matrix", [rowHeading, ...columns.map((o) => o.name)]);
+  wrapper.dataset.pairLayout = app.view + ":" + app.platformsInColumns;
   for (const row of rows) {
     const tr = body.insertRow();
     const th = el("th", row.name);
@@ -380,6 +381,32 @@ function renderPairMatrix(companies, platforms, fillCell) {
   return wrapper;
 }
 
+function replacePairView(view, focusPair) {
+  const content = $("content");
+  const oldScroll = content.querySelector("[data-pair-layout]");
+  const scrollLeft = oldScroll?.scrollLeft ?? 0;
+  const selected = content.contains(document.activeElement) ? document.activeElement : null;
+  const pair = focusPair || selected?.dataset.checkPair;
+  const orientationFocused = selected?.id === "matrix-orientation";
+  content.replaceChildren(view);
+  const scroll = content.querySelector("[data-pair-layout]");
+  if (scroll && oldScroll?.dataset.pairLayout === scroll.dataset.pairLayout) {
+    scroll.scrollLeft = scrollLeft;
+  }
+  if (pair) {
+    const checkbox = [...content.querySelectorAll("input[data-check-pair]")]
+      .find((input) => input.dataset.checkPair === pair);
+    checkbox?.focus({ preventScroll: true });
+  }
+  if (orientationFocused) $("matrix-orientation")?.focus({ preventScroll: true });
+}
+
+function setMatrixOrientation(platformsInColumns) {
+  app.platformsInColumns = platformsInColumns;
+  preference("platformsInColumns", platformsInColumns ? "yes" : "no");
+  render();
+}
+
 async function savePairCheck(input, company, platform, previous) {
   if (app.saving || !app.ready) {
     input.checked = previous;
@@ -387,9 +414,7 @@ async function savePairCheck(input, company, platform, previous) {
   }
   const checked = input.checked;
   const view = app.view;
-  const content = $("content");
-  const scroll = content.querySelector(".scroll");
-  const scrollLeft = scroll?.scrollLeft ?? 0;
+  const orientation = app.platformsInColumns;
   app.saving = true;
   app.revision++;
   input.disabled = true;
@@ -403,14 +428,7 @@ async function savePairCheck(input, company, platform, previous) {
     showToast(error instanceof TypeError ? "Не удалось сохранить отметку. Повторите попытку." : error.message);
   } finally {
     app.saving = false;
-    render();
-    if (app.view === view) {
-      const updatedScroll = content.querySelector(".scroll");
-      if (updatedScroll) updatedScroll.scrollLeft = scrollLeft;
-      const updated = [...content.querySelectorAll("input[data-check-pair]")]
-        .find((checkbox) => checkbox.dataset.checkPair === input.dataset.checkPair);
-      updated?.focus({ preventScroll: true });
-    }
+    render(app.view === view && app.platformsInColumns === orientation ? input.dataset.checkPair : undefined);
     if (retry) refresh();
   }
 }
@@ -431,33 +449,52 @@ function checkControl(company, platform, marked, dedicated) {
 }
 
 function renderCheckPage() {
-  const content = $("content");
   if (!hasActiveDictionaries()) {
-    content.replaceChildren(empty("Добавьте организацию и ЭТП",
+    return empty("Добавьте организацию и ЭТП",
       "После заполнения справочников здесь можно отмечать ежедневную проверку кабинетов.",
-      button("Открыть настройки", openSettings, "button secondary")));
-    return;
+      button("Открыть настройки", openSettings, "button secondary"));
   }
   if (!app.data.checks) {
-    content.replaceChildren(empty("Отметки о проверках недоступны", "Проверьте доступ к общей папке.",
-      button("Обновить", refresh, "button secondary")));
-    return;
+    return empty("Отметки о проверках недоступны", "Проверьте доступ к общей папке.",
+      button("Обновить", refresh, "button secondary"));
   }
 
   const companies = app.data.settings.companies.filter((o) => !o.hidden);
   const platforms = app.data.settings.platforms.filter((o) => !o.hidden);
   const marked = markedPairs();
-  const total = companies.length * platforms.length;
-  let checked = 0;
   const matrix = renderPairMatrix(companies, platforms, (td, company, platform) => {
-    if (marked.has(pairKey(company.id, platform.id))) checked++;
     td.append(checkControl(company, platform, marked, true));
   });
   const overview = el("div", undefined, "checks-overview");
-  overview.setAttribute("role", "status");
-  overview.append(el("strong", "Сегодня проверено " + checked + " из " + total),
+  overview.append(checksSummary(companies, platforms, marked));
+  const view = el("div");
+  view.append(overview, matrix);
+  return view;
+}
+
+function checksSummary(companies, platforms, marked) {
+  const activeCompanies = new Set(companies.filter((option) => !option.hidden).map((option) => option.id));
+  const activePlatforms = new Set(platforms.filter((option) => !option.hidden).map((option) => option.id));
+  const total = activeCompanies.size * activePlatforms.size;
+  const summary = el("div", undefined, "checks-summary");
+  summary.setAttribute("role", "status");
+  if (!app.data.checks) {
+    summary.append(el("span", "Отметки о проверках недоступны", "muted"));
+    return summary;
+  }
+  if (!total) {
+    summary.append(el("span", "Нет кабинетов для проверки", "muted"));
+    return summary;
+  }
+  let checked = 0;
+  for (const company of activeCompanies) {
+    for (const platform of activePlatforms) {
+      if (marked.has(pairKey(company, platform))) checked++;
+    }
+  }
+  summary.append(el("strong", "Сегодня проверено " + checked + " из " + total),
     el("span", "Осталось " + (total - checked), "muted"));
-  content.replaceChildren(overview, matrix);
+  return summary;
 }
 
 function renderMatrix(records, dates, active) {
@@ -476,9 +513,13 @@ function renderMatrix(records, dates, active) {
     grouped.get(key).push(record);
   }
   const marked = markedPairs();
-  return renderPairMatrix(companyOptions, platformOptions, (td, company, platform) => {
+  const matrix = renderPairMatrix(companyOptions, platformOptions, (td, company, platform) => {
+    td.classList.add("contract-matrix-cell");
     const items = grouped.get(pairKey(company.id, platform.id)) || [];
     const activePair = !company.hidden && !platform.hidden;
+    const checkSlot = el("div", undefined, "contract-check-slot");
+    if (activePair && app.data.checks) checkSlot.append(checkControl(company, platform, marked, false));
+    td.append(checkSlot);
     if (items.length) {
       const record = items[0];
       const cell = button("", () => {
@@ -502,8 +543,17 @@ function renderMatrix(records, dates, active) {
     } else {
       td.append(el("span", "—", "muted"));
     }
-    if (activePair && app.data.checks) td.append(checkControl(company, platform, marked, false));
   });
+  const toolbar = el("div", undefined, "checks-overview matrix-toolbar");
+  const orientation = button("ЭТП слева направо",
+    () => setMatrixOrientation(!app.platformsInColumns), "button secondary");
+  orientation.id = "matrix-orientation";
+  orientation.title = "Поменять строки и столбцы местами";
+  orientation.setAttribute("aria-pressed", String(app.platformsInColumns));
+  toolbar.append(checksSummary(companyOptions, platformOptions, marked), orientation);
+  const view = el("div");
+  view.append(toolbar, matrix);
+  return view;
 }
 
 function renderList(records, dates, history) {
@@ -781,10 +831,8 @@ function openSettings(hint) {
   }
   showLayout();
   orientation.addEventListener("change", () => {
-    app.platformsInColumns = orientation.checked;
-    preference("platformsInColumns", orientation.checked ? "yes" : "no");
+    setMatrixOrientation(orientation.checked);
     showLayout();
-    render();
   });
   display.append(el("h3", "Вид таблицы"), orientationLabel, layoutDescription);
   const workday = el("section", undefined, "group");
@@ -916,7 +964,6 @@ function openSettings(hint) {
 
 $("add").prepend(el("span", "+"));
 $("add").firstChild.setAttribute("aria-hidden", "true");
-if (!["checks", "matrix", "list", "calendar", "history"].includes(app.view)) app.view = "checks";
 applyTheme();
 $("theme").addEventListener("click", () => {
   app.theme = app.theme === "dark" ? "light" : "dark";
@@ -931,7 +978,6 @@ $("views").addEventListener("click", (event) => {
   const view = event.target.dataset.view;
   if (!view) return;
   app.view = view;
-  preference("view", view);
   render();
 });
 $("query").addEventListener("input", (event) => { app.filters.query = event.target.value; render(); });

@@ -24,7 +24,7 @@ import (
 //go:embed ui/*
 var assets embed.FS
 
-var version = "1.5.0"
+var version = "1.6.0"
 
 func token(size int) string {
 	value := make([]byte, size)
